@@ -1,17 +1,26 @@
-# yt_share_downloader
+# YT DLWD
 
-A new Flutter project.
+Клиентское приложение для загрузки медиа с YouTube через сервис **Yt-dlp**.
 
-## Getting Started
+## 📥 Скачать
 
-This project is a starting point for a Flutter application.
+| Платформа | Файл | Ссылка |
+|-----------|------|--------|
+| 🤖 Android | `app_release.apk` | [Скачать](https://github.com/MAXCONBEATS/yt_dnwl_client/releases/download/v1.0.0/app_release.apk) |
+| 🪟 Windows | `YT_DWLD.zip` | [Скачать](https://github.com/MAXCONBEATS/yt_dnwl_client/releases/download/v1.0.0/YT_DWLD.zip) |
 
-A few resources to get you started if this is your first Flutter project:
+> Все версии также доступны на [странице релизов](https://github.com/MAXCONBEATS/yt_dnwl_client/releases).
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## 🛠️ Технологии
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Приложение полностью написано на **Flutter**, за исключением Android-версии, в которую встроен **Python-рантайм** для работы Yt-dlp.
+
+## 🚀 Быстрый старт
+
+1. Скачайте архив для своей платформы.
+2. Распакуйте и запустите приложение.
+3. Вставьте ссылку на видео и начните загрузку.
+
+---
+
+© 2026 [MAXCONBEATS](https://github.com/MAXCONBEATS)
