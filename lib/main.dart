@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
@@ -47,6 +49,7 @@ class DownloadTask {
     required this.status,
     this.title,
     this.filePath,
+    this.folderUri,
     this.fileSizeBytes,
     this.error,
   });
@@ -58,6 +61,7 @@ class DownloadTask {
   final DownloadStatus status;
   final String? title;
   final String? filePath;
+  final String? folderUri;
   final int? fileSizeBytes;
   final String? error;
 
@@ -65,6 +69,7 @@ class DownloadTask {
     DownloadStatus? status,
     String? title,
     String? filePath,
+    String? folderUri,
     int? fileSizeBytes,
     String? error,
   }) => DownloadTask(
@@ -75,6 +80,7 @@ class DownloadTask {
         status: status ?? this.status,
         title: title ?? this.title,
         filePath: filePath ?? this.filePath,
+        folderUri: folderUri ?? this.folderUri,
         fileSizeBytes: fileSizeBytes ?? this.fileSizeBytes,
         error: error ?? this.error,
       );
@@ -87,6 +93,7 @@ class DownloadTask {
         'status': status.name,
         'title': title,
         'file_path': filePath,
+        'folder_uri': folderUri,
         'file_size_bytes': fileSizeBytes,
         'error': error,
       };
@@ -99,6 +106,7 @@ class DownloadTask {
         status: _safeStatus(map['status'] as String?),
         title: map['title'] as String?,
         filePath: map['file_path'] as String?,
+        folderUri: map['folder_uri'] as String?,
         fileSizeBytes: map['file_size_bytes'] as int?,
         error: map['error'] as String?,
       );
@@ -125,7 +133,7 @@ class DownloadTask {
 class HistoryDatabase {
   static const _dbName = 'download_history.db';
   static const _table = 'history';
-  static const _schemaVersion = 3;
+  static const _schemaVersion = 4;
   Database? _db;
 
   Future<Database> get db async {
@@ -144,6 +152,7 @@ class HistoryDatabase {
             status TEXT NOT NULL,
             title TEXT,
             file_path TEXT,
+            folder_uri TEXT,
             file_size_bytes INTEGER,
             error TEXT
           )
@@ -157,6 +166,9 @@ class HistoryDatabase {
         }
         if (!existing.contains('error')) {
           await db.execute('ALTER TABLE $_table ADD COLUMN error TEXT');
+        }
+        if (!existing.contains('folder_uri')) {
+          await db.execute('ALTER TABLE $_table ADD COLUMN folder_uri TEXT');
         }
       },
     );
@@ -183,17 +195,27 @@ class HistoryDatabase {
 
 class AppPrefs {
   static const _downloadDirKey = 'download_dir';
+  static const _downloadDirUriKey = 'download_dir_uri';
   static const _permissionsDialogShown = 'permissions_dialog_shown';
 
   Future<String?> getDownloadDir() async => (await SharedPreferences.getInstance()).getString(_downloadDirKey);
-  Future<void> setDownloadDir(String? path) async {
+  Future<String?> getDownloadDirUri() async => (await SharedPreferences.getInstance()).getString(_downloadDirUriKey);
+
+  Future<void> setDownloadLocation({String? path, String? uri}) async {
     final prefs = await SharedPreferences.getInstance();
     if (path == null || path.isEmpty) {
       await prefs.remove(_downloadDirKey);
     } else {
       await prefs.setString(_downloadDirKey, path);
     }
+    if (uri == null || uri.isEmpty) {
+      await prefs.remove(_downloadDirUriKey);
+    } else {
+      await prefs.setString(_downloadDirUriKey, uri);
+    }
   }
+
+  Future<void> setDownloadDir(String? path) async => setDownloadLocation(path: path);
 
   Future<bool> isPermissionDialogShown() async =>
       (await SharedPreferences.getInstance()).getBool(_permissionsDialogShown) ?? false;
@@ -205,11 +227,45 @@ class LocalPythonService {
   static const _ch = MethodChannel('yt_share_downloader/local_python');
   final Map<String, Process> _activeDesktopProcesses = {};
 
+  Future<Map<String, dynamic>?> pickDownloadFolder() async {
+    if (!Platform.isAndroid) return null;
+    final raw = await _ch.invokeMethod<Object?>('pickDownloadFolder');
+    if (raw is! Map) return null;
+    return Map<String, dynamic>.from(raw);
+  }
+
+  Future<bool> validateDownloadFolder({String? destinationDirectory, String? destinationUri}) async {
+    if (!Platform.isAndroid) return false;
+    final raw = await _ch.invokeMethod<Object?>('validateDownloadFolder', {
+      'destinationDirectory': destinationDirectory,
+      'destinationUri': destinationUri,
+    });
+    if (raw is! Map) return false;
+    return raw['ok'] == true;
+  }
+
+  Future<String?> getDefaultAndroidDownloadDir() async {
+    if (!Platform.isAndroid) return null;
+    final raw = await _ch.invokeMethod<Object?>('getDefaultDownloadDir');
+    if (raw is! Map) return null;
+    return raw['path']?.toString();
+  }
+
+  Future<bool> openFileFolder({String? filePath, String? treeUri}) async {
+    if (!Platform.isAndroid) return false;
+    final raw = await _ch.invokeMethod<bool>('openFileFolder', {
+      'filePath': filePath,
+      'treeUri': treeUri,
+    });
+    return raw == true;
+  }
+
   Future<Map<String, dynamic>> start({
     required String taskId,
     required String url,
     required DownloadFormat format,
     String? destinationDirectory,
+    String? destinationUri,
   }) async {
     if (Platform.isAndroid) {
       final raw = await _ch.invokeMethod<String>('downloadWithYtDlp', {
@@ -217,6 +273,7 @@ class LocalPythonService {
         'url': url,
         'format': format.name,
         'destinationDirectory': destinationDirectory,
+        'destinationUri': destinationUri,
       });
       if (raw == null || raw.isEmpty) throw Exception('Пустой ответ от движка');
       return jsonDecode(raw) as Map<String, dynamic>;
@@ -375,6 +432,7 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
   final _sessionTasks = <DownloadTask>[];
   DownloadFormat _format = DownloadFormat.video;
   String? _downloadDir;
+  String? _downloadDirUri;
   String? _activeTaskId;
   bool _isReady = false;
   String? _clipboardUrl;
@@ -391,7 +449,28 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
   Future<void> _init() async {
     try {
       _historyTasks.addAll(await _db.loadAll().timeout(const Duration(seconds: 5)));
-      _downloadDir = _defaultDownloadDir();
+      if (Platform.isAndroid) {
+        final savedPath = await _prefs.getDownloadDir();
+        final savedUri = await _prefs.getDownloadDirUri();
+        if (await _python.validateDownloadFolder(
+          destinationDirectory: savedPath,
+          destinationUri: savedUri,
+        )) {
+          _downloadDir = savedPath;
+          _downloadDirUri = savedUri;
+        } else {
+          _downloadDir = await _python.getDefaultAndroidDownloadDir() ?? await _resolveDefaultDownloadDir();
+          _downloadDirUri = null;
+        }
+      } else {
+        final saved = await _prefs.getDownloadDir();
+        if (saved != null && saved.isNotEmpty && await _ensureWritableDirectory(saved)) {
+          _downloadDir = saved;
+        } else {
+          _downloadDir = await _resolveDefaultDownloadDir();
+          await _ensureWritableDirectory(_downloadDir!);
+        }
+      }
       await _readClipboardPreview();
       _listenShareIntent();
       await _askPermissionsFirstLaunch();
@@ -412,8 +491,7 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
       builder: (_) => AlertDialog(
         title: const Text('Разрешения'),
         content: const Text(
-          'Для фоновой загрузки и уведомлений приложению нужны разрешения. '
-          'Сейчас будут запрошены уведомления и доступ к файлам.',
+          'Для фоновой загрузки и уведомлений приложению нужно разрешение на уведомления.',
         ),
         actions: [
           TextButton(
@@ -424,7 +502,6 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
       ),
     );
     await Permission.notification.request();
-    await Permission.storage.request();
     await _prefs.markPermissionDialogShown();
   }
 
@@ -468,22 +545,89 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
 
   Future<void> _pickDirectory() async {
     try {
-      final selected = await _showFolderDialog();
+      if (Platform.isAndroid) {
+        final result = await _python.pickDownloadFolder();
+        if (result == null) return;
+        if (result['ok'] != true) {
+          _snack(result['error']?.toString() ?? 'Нет доступа к папке');
+          return;
+        }
+        final uri = result['uri']?.toString();
+        if (uri == null || uri.isEmpty) {
+          _snack('Не удалось получить доступ к папке');
+          return;
+        }
+        final label = result['pathHint']?.toString() ?? result['label']?.toString() ?? uri;
+        await _prefs.setDownloadLocation(path: label, uri: uri);
+        if (!mounted) return;
+        setState(() {
+          _downloadDir = label;
+          _downloadDirUri = uri;
+        });
+        _snack('Папка загрузки: $label');
+        return;
+      }
+
+      final initial = _downloadDir ?? await _resolveDefaultDownloadDir();
+      final selected = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: 'Папка для загрузки',
+        initialDirectory: initial,
+      );
       if (selected == null) return;
-      await _prefs.setDownloadDir(selected);
+
+      if (!await _ensureWritableDirectory(selected)) {
+        _snack('Нет доступа к папке: $selected');
+        return;
+      }
+
+      await _prefs.setDownloadLocation(path: selected);
       if (!mounted) return;
-      setState(() => _downloadDir = selected);
+      setState(() {
+        _downloadDir = selected;
+        _downloadDirUri = null;
+      });
+      _snack('Папка загрузки сохранена');
     } catch (e) {
       _snack('Не удалось открыть выбор папки: $e');
     }
   }
 
-  String _defaultDownloadDir() {
+  Future<String> _resolveDefaultDownloadDir() async {
     if (Platform.isWindows) {
+      final downloads = await getDownloadsDirectory();
+      if (downloads != null) {
+        return p.join(downloads.path, 'YtShareDownloader');
+      }
       final userProfile = Platform.environment['USERPROFILE'] ?? Directory.current.path;
       return p.join(userProfile, 'Downloads', 'YtShareDownloader');
     }
-    return '/storage/emulated/0/Download/YtShareDownloader';
+    if (Platform.isAndroid) {
+      final downloads = await getDownloadsDirectory();
+      if (downloads != null) {
+        return p.join(downloads.path, 'YtShareDownloader');
+      }
+      final external = await getExternalStorageDirectory();
+      if (external != null) {
+        return p.join(external.path, 'downloads');
+      }
+      return '/storage/emulated/0/Download/YtShareDownloader';
+    }
+    return p.join(Directory.current.path, 'downloads');
+  }
+
+  Future<bool> _ensureWritableDirectory(String path) async {
+    try {
+      final dir = Directory(path);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final testFile = File(p.join(path, '.write_test_${DateTime.now().millisecondsSinceEpoch}'));
+      await testFile.writeAsString('ok');
+      await testFile.delete();
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   void _onLinkChanged(String value) {
@@ -564,6 +708,18 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
       return;
     }
 
+    final destination = _downloadDir ?? await _resolveDefaultDownloadDir();
+    if (Platform.isAndroid) {
+      if (_downloadDirUri == null &&
+          !await _python.validateDownloadFolder(destinationDirectory: destination)) {
+        _snack('Нет доступа к папке загрузки. Выберите папку через «Выбрать».');
+        return;
+      }
+    } else if (!await _ensureWritableDirectory(destination)) {
+      _snack('Нет доступа к папке загрузки: $destination');
+      return;
+    }
+
     final task = DownloadTask(
       id: _uuid.v4(),
       sourceUrl: url,
@@ -581,7 +737,13 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
 
     try {
       final payload = await _python
-          .start(taskId: task.id, url: url, format: _format, destinationDirectory: _downloadDir)
+          .start(
+            taskId: task.id,
+            url: url,
+            format: _format,
+            destinationDirectory: destination,
+            destinationUri: _downloadDirUri,
+          )
           .timeout(const Duration(minutes: 10));
       final ok = payload['ok'] as bool? ?? false;
       if (_activeTaskId != task.id) return;
@@ -593,15 +755,21 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
           await _setTask(task.id, DownloadStatus.failed, error: err);
         }
       } else {
-        final path = payload['filePath'] as String?;
+        final filePath = payload['filePath'] as String?;
+        final displayPath = payload['displayPath'] as String?;
+        final folderUri = payload['folderUri'] as String? ?? _downloadDirUri;
         final size = (payload['sizeBytes'] as num?)?.toInt();
         await _setTask(
           task.id,
           DownloadStatus.completed,
           title: payload['title'] as String?,
-          filePath: path,
+          filePath: filePath ?? displayPath,
+          folderUri: folderUri,
           fileSizeBytes: size,
         );
+        if (displayPath != null) {
+          _snack('Сохранено: $displayPath');
+        }
       }
     } on TimeoutException {
       await _setTask(task.id, DownloadStatus.failed, error: 'Таймаут загрузки');
@@ -628,9 +796,76 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
     });
   }
 
+  Future<void> _openDownloadFolder(DownloadTask task) async {
+    final originalPath = task.filePath?.trim();
+    if (originalPath == null || originalPath.isEmpty) {
+      if (_downloadDir != null && _downloadDir!.isNotEmpty) {
+        await _openFolderPath(_downloadDir!);
+        return;
+      }
+      _snack('Папка не найдена');
+      return;
+    }
+
+    if (Platform.isAndroid) {
+      final ok = await _python.openFileFolder(
+        filePath: originalPath,
+        treeUri: task.folderUri ?? _downloadDirUri,
+      );
+      if (!ok) {
+        _snack('Не удалось открыть папку');
+      }
+      return;
+    }
+
+    if (Platform.isWindows) {
+      final expectedExtension = task.format == DownloadFormat.mp3 ? '.mp3' : '.mp4';
+      final resolvedPath = await _resolvePathForTask(originalPath, expectedExtension);
+      if (resolvedPath != null && await File(resolvedPath).exists()) {
+        await Process.run('explorer', ['/select,', resolvedPath]);
+        return;
+      }
+      final folder = p.dirname(resolvedPath ?? originalPath);
+      if (folder.isNotEmpty && await Directory(folder).exists()) {
+        await Process.run('explorer', [folder]);
+        return;
+      }
+      if (_downloadDir != null && await Directory(_downloadDir!).exists()) {
+        await Process.run('explorer', [_downloadDir!]);
+        return;
+      }
+      _snack('Папка не найдена');
+    }
+  }
+
+  Future<void> _openFolderPath(String folderPath) async {
+    if (Platform.isWindows) {
+      await Process.run('explorer', [folderPath]);
+      return;
+    }
+    if (Platform.isAndroid) {
+      final ok = await _python.openFileFolder(filePath: folderPath, treeUri: _downloadDirUri);
+      if (!ok) _snack('Не удалось открыть папку');
+    }
+  }
+
   Future<void> _openDownloadedFile(DownloadTask task) async {
+    final originalPath = task.filePath?.trim();
+    if (originalPath == null || originalPath.isEmpty) {
+      _snack('Файл не найден');
+      return;
+    }
+
+    if (originalPath.startsWith('content://')) {
+      final result = await OpenFilex.open(originalPath);
+      if (result.type != ResultType.done) {
+        _snack('Не удалось открыть файл: ${result.message}');
+      }
+      return;
+    }
+
     final expectedExtension = task.format == DownloadFormat.mp3 ? '.mp3' : '.mp4';
-    final resolvedPath = await _resolvePathForTask(task.filePath, expectedExtension);
+    final resolvedPath = await _resolvePathForTask(originalPath, expectedExtension);
     if (resolvedPath == null || resolvedPath.trim().isEmpty) {
       _snack('Файл не найден');
       return;
@@ -694,6 +929,7 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
     DownloadStatus status, {
     String? title,
     String? filePath,
+    String? folderUri,
     int? fileSizeBytes,
     String? error,
   }) async {
@@ -703,6 +939,7 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
       status: status,
       title: title,
       filePath: filePath,
+      folderUri: folderUri,
       fileSizeBytes: fileSizeBytes,
       error: error,
     );
@@ -721,39 +958,6 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
       _historyTasks.insert(0, updated);
     }
     await _db.save(updated);
-  }
-
-  Future<String?> _showFolderDialog() async {
-    final defaultPath = Platform.isWindows
-        ? p.join(
-            Platform.environment['USERPROFILE'] ?? Directory.current.path,
-            'Downloads',
-            'YtShareDownloader',
-          )
-        : '/storage/emulated/0/Download/YtShareDownloader';
-    final ctl = TextEditingController(text: _downloadDir ?? defaultPath);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Папка для загрузки'),
-        content: TextField(
-          controller: ctl,
-          decoration: const InputDecoration(
-            labelText: 'Путь к папке',
-            hintText: 'Папка для загрузки',
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Отмена')),
-          TextButton(
-            onPressed: () => Navigator.pop(context, ctl.text.trim()),
-            child: const Text('Сохранить'),
-          ),
-        ],
-      ),
-    );
-    if (result == null || result.isEmpty) return null;
-    return result;
   }
 
   void _snack(String msg) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -835,14 +1039,14 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
                       subtitle: Text('${_dt(t.createdAt)}\n${_status(t.status)} • ${_bytes(t.fileSizeBytes)}'
                           '${t.error == null ? '' : '\n${t.error}'}'),
                       isThreeLine: true,
-                      onTap: t.status == DownloadStatus.completed ? () => _openDownloadedFile(t) : null,
+                      onTap: t.status == DownloadStatus.completed ? () => _openDownloadFolder(t) : null,
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
-                            tooltip: 'Открыть',
+                            tooltip: 'Открыть файл',
                             onPressed: t.status == DownloadStatus.completed ? () => _openDownloadedFile(t) : null,
-                            icon: const Icon(Icons.open_in_new),
+                            icon: const Icon(Icons.play_circle_outline),
                           ),
                           IconButton(
                             tooltip: 'Удалить',
@@ -861,17 +1065,39 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            Row(
-              children: [
-                const Icon(Icons.folder_open),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Папка загрузки: ${_downloadDir ?? _defaultDownloadDir()}',
-                    overflow: TextOverflow.ellipsis,
-                  ),
+            InkWell(
+              onTap: _pickDirectory,
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    const Icon(Icons.folder_open),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Папка: ${_downloadDir ?? ''}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (Platform.isAndroid)
+                            Text(
+                              'Выберите подпапку (Download, Movies и т.д.). Корень памяти недоступен.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                        ],
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _pickDirectory,
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      label: const Text('Выбрать'),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -990,6 +1216,7 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
             ..._sessionTasks.take(3).map(
               (t) {
                 final isActive = t.id == _activeTaskId && t.status == DownloadStatus.downloading;
+                final isCompleted = t.status == DownloadStatus.completed;
                 final mbText = t.fileSizeBytes == null ? '? mb' : '${(t.fileSizeBytes! / (1024 * 1024)).toStringAsFixed(2)} mb';
                 return Card(
                 child: ListTile(
@@ -1004,6 +1231,14 @@ class _DownloaderHomePageState extends State<DownloaderHomePage> {
                       ],
                     ],
                   ),
+                  onTap: isCompleted ? () => _openDownloadFolder(t) : null,
+                  trailing: isCompleted
+                      ? IconButton(
+                          tooltip: 'Открыть файл',
+                          onPressed: () => _openDownloadedFile(t),
+                          icon: const Icon(Icons.play_circle_outline),
+                        )
+                      : null,
                 ),
               );
               },

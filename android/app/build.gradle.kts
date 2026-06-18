@@ -71,4 +71,5 @@ dependencies {
     val youtubedlAndroid = "0.17.2"
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid")
+    implementation("androidx.documentfile:documentfile:1.1.0")
 }
