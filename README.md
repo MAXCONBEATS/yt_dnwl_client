@@ -6,7 +6,7 @@
 
 | Платформа | Файл | Ссылка |
 |-----------|------|--------|
-| 🤖 Android | `app_release.apk` | [Скачать](https://github.com/MAXCONBEATS/yt_dnwl_client/releases/download/v1.0.0/app_release.apk) |
+| 🤖 Android | `app_release.apk` | [Скачать](https://github.com/MAXCONBEATS/yt_dnwl_client/releases/download/v.1.50/app-release.apk) |
 | 🪟 Windows | `YT_DWLD.zip` | [Скачать](https://github.com/MAXCONBEATS/yt_dnwl_client/releases/download/v1.0.0/YT_DWLD.zip) |
 
 > Все версии также доступны на [странице релизов](https://github.com/MAXCONBEATS/yt_dnwl_client/releases).
